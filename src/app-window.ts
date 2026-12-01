@@ -30,7 +30,7 @@
 // criada (limitação do Electron/Windows), então Esc alterna recriando a
 // janela com `frame` ligado/desligado, preservando a URL atual.
 
-import { BrowserWindow } from "electron";
+import { BrowserWindow, shell } from "electron";
 
 import { CLOUD_BASE_URL } from "./config";
 
@@ -52,6 +52,37 @@ function attachWindowBehavior(win: BrowserWindow): void {
   // só a esta janela (por `webContents.id`).
   win.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
     callback(permission === "media" && webContents.id === win.webContents.id);
+  });
+
+  // Links que o site abre pra fora (Google Meet, convite do WhatsApp,
+  // whatsapp://...) nunca devem abrir numa janela interna do app — lá não
+  // há permissão de compartilhar tela, e o esquema whatsapp:// vira uma
+  // janela branca. Entrega ao Windows (Chrome / aplicativo do WhatsApp).
+  const siteOrigin = new URL(CLOUD_BASE_URL).origin;
+  const mesmoSite = (u: string): boolean => {
+    try {
+      return new URL(u).origin === siteOrigin;
+    } catch {
+      return false;
+    }
+  };
+  const podeAbrirFora = (u: string) => /^(https?:|whatsapp:|mailto:|tel:)/i.test(u);
+
+  // Janelas novas (target=_blank, window.open): nunca abrem dentro do app.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (mesmoSite(url)) {
+      void win.loadURL(url);
+    } else if (podeAbrirFora(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  // Navegação na mesma janela pra fora do site (ex.: <a href="whatsapp://...">).
+  win.webContents.on("will-navigate", (event, url) => {
+    if (mesmoSite(url)) return;
+    event.preventDefault();
+    if (podeAbrirFora(url)) void shell.openExternal(url);
   });
 
   // O Chromium guarda o nível de zoom por origem e reaplica sozinho na
